@@ -197,10 +197,10 @@ class NoticeEvent(Event):
 
     @override
     def get_user_id(self) -> str:
-        user_id = getattr(self.event, "userId", "")
-        if not user_id:
+        if user_id := getattr(self.event, "userId", ""):
+            return user_id
+        else:
             raise ValueError("Event has no user_id!")
-        return user_id
 
     @override
     def get_session_id(self) -> str:
