@@ -67,6 +67,10 @@ async def get_msg(
 
 - `Reply` 消息对象
 
+#### 异常
+
+- `ActionFailed`: 消息不存在
+
 ### _method_ delete_msg
 
 撤回指定消息
@@ -97,8 +101,8 @@ async def edit_msg(
     message_id: str,
     recvId: str,
     recvType: Literal["user", "group"],
-    content: BaseTextContent,
-    content_type: BASE_TEXT_TYPE,
+    content: Union[BaseTextContent, dict[str, Any]],
+    content_type: Union[BASE_TEXT_TYPE, Literal["image", "file"]],
 ):
 ```
 
@@ -111,12 +115,12 @@ async def edit_msg(
 - `recvType`: 编辑消息对象类型
   - 用户: `user`
   - 群: `group`
-- `content`: 新消息内容, 字典结构参考类 `BaseTextContent`
-- `content_type`: 新消息内容类型(`text`/`markdown`/`html`)
+- `content`: 新消息内容, 文本类字典结构参考类 `BaseTextContent`，图片/文件参考发送消息的 `Content` 对象
+- `content_type`: 新消息内容类型(`text`/`markdown`/`html`/`image`/`file`)
 
 ### _method_ get_group_info
 
-获取群信息
+获取群信息（非官方接口，机器人不在群内也可查询公开资料）
 
 ```python
 async def get_group_info(self, group_id: str):
@@ -273,6 +277,164 @@ async def dismiss_all_board(self):
 
 - `BoardResponse`
 
+## 机器人与群管理
+
+以下方法对应 [云湖官方开放平台文档](https://www.yhchat.com/document-v2/) 中的接口。
+
+### _method_ get_self_info
+
+获取当前机器人信息（停用与封禁状态）
+
+```python
+async def get_self_info(self) -> OpenBotInfo:
+```
+
+#### 返回
+
+- `OpenBotInfo`: `data` 包含 `botId`、`nickname`、`avatarUrl`、`introduction`、`isStop`、`isBanned`、`banEndTime`、`banReason`
+
+### _method_ get_bot_groups
+
+分页获取机器人所在的群
+
+```python
+async def get_bot_groups(self, page: int = 1, size: int = 20) -> BotGroupsResponse:
+```
+
+#### 参数
+
+- `page`: 页码，范围 1–1000000
+- `size`: 每页条数，范围 1–100
+
+#### 返回
+
+- `BotGroupsResponse`: `data.list` 为 `BotGroup`（`groupId`/`name`/`avatarUrl`）列表，`data.total` 为总数
+
+### _method_ get_group_detail
+
+获取群信息及机器人在群内的管理权限（要求机器人在群内）
+
+```python
+async def get_group_detail(self, group_id: str) -> GroupDetail:
+```
+
+#### 返回
+
+- `GroupDetail`: `data.permissions` 包含 `allowEditGroupInfo`、`allowGagMember`、`allowRemoveMember`、`allowGroupTagManage`、`allowGetGroupMembers`（0/1）
+
+### _method_ get_group_members
+
+分页获取群成员列表
+
+::: warning
+需要群主或管理员在群内机器人权限设置中开启「允许获取群成员列表」，默认关闭。
+:::
+
+```python
+async def get_group_members(
+    self, group_id: str, page: int = 1, size: int = 20
+) -> GroupMembersResponse:
+```
+
+#### 返回
+
+- `GroupMembersResponse`: `data.list` 为 `GroupMember`（`userId`/`nickname`/`groupNickname`/`avatarUrl`/`userLevel`）列表
+
+### _method_ batch_send_msg
+
+批量发送消息
+
+```python
+async def batch_send_msg(
+    self,
+    receive_type: Literal["group", "user"],
+    receive_ids: list[str],
+    content: dict[str, Any],
+    content_type: str,
+) -> ApiResponse:
+```
+
+#### 参数
+
+- `receive_type`: 接收对象类型(`user`/`group`)
+- `receive_ids`: 接收对象 ID 列表
+- `content`: 消息内容，可由 `Message(...).serialize()` 生成
+- `content_type`: 消息类型(`text`/`image`/`file`/`markdown`/`html`)
+
+#### 示例
+
+```python
+from nonebot.adapters.yunhu import Message
+
+content, content_type = Message("大家好").serialize()
+await bot.batch_send_msg("user", ["123", "456"], content, content_type)
+```
+
+### _method_ gag_member
+
+群内禁言 / 解除禁言，需要「允许禁言用户」权限
+
+```python
+async def gag_member(self, group_id: str, user_id: str, duration: int) -> ApiResponse:
+```
+
+#### 参数
+
+- `duration`: 禁言时长（秒）
+  - `0`: 解除禁言
+  - `600` / `3600` / `21600` / `43200`: 10 分钟 / 1 小时 / 6 小时 / 12 小时
+  - `-1`: 永久禁言
+
+### _method_ remove_group_member
+
+移除群成员，需要「允许移除群成员」权限
+
+```python
+async def remove_group_member(self, group_id: str, user_id: str) -> ApiResponse:
+```
+
+### _method_ set_group_msg_type_limit
+
+控制群内允许发送的消息类型，需要「允许修改群信息」权限
+
+```python
+async def set_group_msg_type_limit(
+    self, group_id: str, types: Union[str, list[str], None] = None
+) -> ApiResponse:
+```
+
+#### 参数
+
+- `types`: 允许的类型，如 `["text", "image"]` 或 `"text,image"`；为空表示不限制
+  - 可选值: `text` / `image` / `markdown` / `file` / `post` / `expression` / `html` / `video` / `audio` / `liveAudio`
+
+### 群标签管理
+
+需要「允许管理群标签」权限。
+
+```python
+async def get_group_tags(self, group_id: str) -> GroupTagListResponse:
+async def create_group_tag(
+    self, group_id: str, tag: str,
+    color: Optional[str] = None, desc: Optional[str] = None, sort: Optional[int] = None,
+) -> ApiResponse:
+async def edit_group_tag(
+    self, group_id: str, tag: str, new_tag: Optional[str] = None,
+    color: Optional[str] = None, desc: Optional[str] = None, sort: Optional[int] = None,
+) -> ApiResponse:
+async def delete_group_tag(self, group_id: str, tag: str) -> ApiResponse:
+async def add_user_tag(self, group_id: str, user_id: str, tag: str) -> ApiResponse:
+async def remove_user_tag(self, group_id: str, user_id: str, tag: str) -> ApiResponse:
+```
+
+#### 参数
+
+- `tag`: 标签名称，最长 9 个字符
+- `color`: 标签颜色，格式为 `#RRGGBB`
+- `desc`: 标签描述
+- `sort`: 排序值，值越小越靠前
+- `new_tag`: 新的标签名称（仅修改时使用）
+
 ## 高级方法
 
 ### _method_ call_api
@@ -326,7 +488,7 @@ async def send_msg(
   - 群: `group`
 - `receive_id`: 接收对象 ID
 - `content`: 消息内容
-- `content_type`: 消息内容类型(`text`/`markdown`/`html`)
+- `content_type`: 消息内容类型(`text`/`image`/`video`/`file`/`markdown`/`html`)
 - `parent_id`: 引用消息 ID(可选)
 
 #### 返回
@@ -357,6 +519,7 @@ async def send(  # pyright: ignore[reportIncompatibleMethodOverride]
 - `event`: Event 对象
 - `message`: 要发送的消息
 - `at_sender`: 是否 @ 事件主体
+- `reply_to`: 是否引用回复事件主体的消息；传入消息 ID 时引用该消息
 - `kwargs`: 其他参数
 
 #### 返回
@@ -412,7 +575,7 @@ async def upload_video(
 上传图片
 
 ```python
-async def upload_file(
+async def upload_image(
     self,
     src: Union[str, bytes, Path],
 ):
@@ -425,3 +588,12 @@ async def upload_file(
 #### 返回
 
 - `tuple[str, str]`: (图片链接,图片key)
+
+#### 异常
+
+- `ValueError`: 无法识别为支持的图片类型(jpeg/png/gif/webp/bmp/tiff/svg/ico)
+
+::: tip
+文件类型通过 [puremagic](https://github.com/cdgriffith/puremagic) 根据文件头识别。
+图片最大 10MB，文件和视频最大 20MB。
+:::

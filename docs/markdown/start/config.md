@@ -14,19 +14,42 @@
 
 对于列表中的每一个字典，您需要配置以下字段：
 
-- **`app_id`**: (`str`)
-
-  - **描述**: 填写您在云湖平台创建的机器人的 **ID**。
-  - **必填**: 是
-
 - **`token`**: (`str`)
   - **描述**: 填写您在云湖平台获取的机器人 **Token**。请妥善保管，不要泄露。
   - **必填**: 是
 
--  **`use_stream`**: (`bool`)
-  - **描述**: 是否使用流式 API 调用。
+- **`connection_type`**: (`"websocket"` | `"webhook"`)
+  - **描述**: 事件接收方式。
+    - `websocket`: 适配器主动连接云湖 WebSocket 订阅地址接收事件，**无需公网地址**。
+    - `webhook`: 云湖服务器主动 POST 事件到 `http(s)://{HOST}:{PORT}/yunhu/{app_id}`，需要公网地址。
+  - **默认值**: `websocket`
+  - **必填**: 否
+
+- **`app_id`**: (`str`)
+  - **描述**: 机器人的 **ID**。留空时适配器会在启动时通过 `token` 调用官方 `bot/info` 接口自动获取。
+  - **必填**: 否
+  - **提示**: webhook 模式下若启动时无法访问云湖接口，可手动填写以跳过自动获取。填写后会校验其与 `token` 对应的机器人是否一致。
+
+- **`use_stream`**: (`bool`)
+  - **描述**: 是否使用流式 API 调用（仅 `text` / `markdown` 消息）。
   - **默认值**: `false`
   - **必填**: 否
+
+- **`ws_url`**: (`str`)
+  - **描述**: WebSocket 订阅地址，`token` 会自动拼接到查询参数中，一般无需修改。
+  - **默认值**: `wss://ws.jwzhd.com/subscribe`
+  - **必填**: 否
+
+- **`reconnect_interval`**: (`float`)
+  - **描述**: WebSocket 断线重连的初始间隔（秒）。连续失败时间隔翻倍，最大 60 秒；Token 无效（HTTP 401）时不再重连。
+  - **默认值**: `3.0`
+  - **必填**: 否
+
+::: warning 从 0.1.x 升级
+自 `0.2.0` 起 `connection_type` 默认值为 `websocket`。
+
+如果您仍希望使用 webhook，请在配置中显式添加 `"connection_type": "webhook"`，否则适配器将改为使用 WebSocket 接收事件。
+:::
 
 ## 进阶设置
 
@@ -43,8 +66,12 @@
 
 ### 监听地址 (`HOST`)
 
+::: tip
+以下 `HOST` / `PORT` 仅在 **webhook 模式** 下需要配置，WebSocket 模式无需监听端口。
+:::
+
 ::: warning
-必须是 `0.0.0.0` , 否则将无法接收云湖消息
+webhook 模式下必须是 `0.0.0.0` , 否则将无法接收云湖消息
 :::
 
 - **`HOST`**: (`IPvAnyAddress`)
@@ -82,12 +109,29 @@
 
 ## 示例配置
 
-这是一份可以正常工作的配置
+### WebSocket 模式（默认，推荐）
 
 ```dotenv
 YUNHU_BOTS = '[{
-    "app_id": "123",
+    "token": "xxx"
+}
+]
+'
+
+COMMAND_START=[""] # 空命令起始符
+
+LOG_LEVEL=INFO # 日志等级，默认即为 INFO
+
+DRIVER=~httpx+~websockets # 驱动器, 需选择 HTTP 客户端驱动器 和 WebSocket 客户端驱动器
+# 如果你不明白这是什么意思，请使用 `~httpx+~websockets`
+```
+
+### Webhook 模式
+
+```dotenv
+YUNHU_BOTS = '[{
     "token": "xxx",
+    "connection_type": "webhook",
     "use_stream": true
 }
 ]
@@ -101,4 +145,20 @@ HOST=0.0.0.0 # 必须为这个值
 PORT=11163 # 自定义的端口，默认为 8080
 DRIVER=~fastapi+~httpx # 驱动器, 需选择 ASGI 服务端驱动器 和 HTTP 客户端驱动器
 # 如果你不明白这是什么意思，请使用 `~fastapi+~httpx`
+```
+
+### 混合使用
+
+不同机器人可以分别使用不同的接收方式，此时驱动器需同时满足两者：
+
+```dotenv
+YUNHU_BOTS = '[
+    {"token": "token_a"},
+    {"token": "token_b", "connection_type": "webhook"}
+]
+'
+
+HOST=0.0.0.0
+PORT=8080
+DRIVER=~fastapi+~httpx+~websockets
 ```

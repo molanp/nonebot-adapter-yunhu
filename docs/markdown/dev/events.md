@@ -1,6 +1,6 @@
 # 事件 (Events)
 
-`nonebot-adapter-yunhu` 负责接收来自云湖平台的 Webhook 事件。
+`nonebot-adapter-yunhu` 负责接收来自云湖平台的事件（WebSocket 或 Webhook，两种方式的事件结构完全一致）。
 
 本页将详细说明云湖事件与 Nonebot 事件之间的对应关系。
 
@@ -57,6 +57,24 @@ async def _(event: GroupMessageEvent): # 仅群消息会触发
 | `group.join`             | `group.join`           | `GroupJoinNoticeEvent`     | 新成员加入群组             |
 | `group.leave`            | `group.leave`          | `GroupLeaveNoticeEvent`    | 成员退出群组               |
 | `button.report.inline`   | `button.report.inline` | `ButtonReportNoticeEvent`  | 用户点击了消息中的内联按钮 |
+| `bot.shortcut.menu`      | `bot.shortcut.menu`    | `ShortcutMenuNoticeEvent`  | 用户点击了聊天框上方的快捷菜单 |
+| `bot.setting`            | `bot.setting`          | `BotSettingNoticeEvent`    | 群内机器人设置被修改       |
+| `a2ui.button.report`     | `a2ui.button.report`   | `A2UIButtonReportNoticeEvent` | 用户在 A2UI 交互卡片中提交表单或点击按钮 |
+
+::: tip
+- `BotSettingNoticeEvent` 没有触发用户，调用 `get_user_id()` 会抛出 `ValueError`。可通过 `event.event.settings` 获取解析后的设置字典。
+- `A2UIButtonReportNoticeEvent` 可通过 `event.event.formContext` 获取表单数据，`event.event.interaction` 获取解析后的 `interactionJson`。
+- 私聊场景下的通知事件 `event.event.chatType` 统一为 `user`（云湖原始值可能为 `bot` 或 `private`）。
+- 未注册的新事件类型会以基类 `Event` 分发，不会被丢弃。
+:::
+
+## 事件去重
+
+适配器会根据 `header.eventId` 对事件去重（缓存最近 2048 条），避免 WebSocket 重连或同时启用 webhook 时重复处理同一事件。
+
+## 未支持的消息类型
+
+对于适配器暂未解析的消息类型（如 `live_audio`、`live_video` 等），消息内容会被转换为 `[类型名]` 文本，原始内容保存在 `event.event.message.rawContent` 中。
 
 ## 关于指令消息
 

@@ -6,14 +6,24 @@
 
 ### Q1: 机器人配置正确，但收不到任何消息，也没有任何反应。
 
-**检查 Webhook 配置**:
+**确认接收方式**:
+
+- 自 `0.2.0` 起默认使用 WebSocket。若您是从旧版本升级且仍在使用 webhook，请在配置中添加 `"connection_type": "webhook"`。
+
+**WebSocket 模式**:
+
+- 检查启动日志是否出现 `connected [websocket]`。
+- 驱动器需包含 WebSocket 客户端，如 `DRIVER=~httpx+~websockets`，否则启动时会报错。
+- 日志出现 `WebSocket 鉴权失败(HTTP 401)` 或 `code=1003` 表示 Token 无效，请检查 Token。
+
+**Webhook 模式**:
 
 - 在云湖平台的机器人后台，仔细检查您填写的「订阅地址」是否正确。它应该是 `http(s)://你的公网地址:端口/yunhu/app_id` 的完整形式。
-- 确保「订阅地址」中的 `app_id` 与您在 Nonebot 配置中填写的 `app_id` 完全一致。
+- `app_id` 未填写时，启动日志会打印实际的上报地址 `webhook 上报地址: /yunhu/xxx`，请以此为准。
 
 **检查事件订阅**:
 
-- 在云湖后台，确认您已经勾选了需要接收的事件，特别是「消息事件」。
+- 在云湖后台，确认您已经勾选了需要接收的事件，特别是「消息事件」。两种接收方式都受此开关控制。
 
 ---
 
@@ -24,6 +34,14 @@
 ::: tip
 图片最大大小为 10MB, 文件和视频最大大小为 20MB。
 :::
+
+---
+
+### Q2.1: 上传文件时提示 `Invalid image type`
+
+适配器使用 [puremagic](https://github.com/cdgriffith/puremagic) 根据文件头识别文件类型。
+
+`upload_image` 仅接受 jpeg / png / gif / webp / bmp / tiff / svg / ico 图片，请确认传入的数据确实是图片，而不是网页或错误信息。
 
 ---
 
