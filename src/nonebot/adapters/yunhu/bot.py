@@ -2,7 +2,6 @@ from pathlib import Path
 import re
 import time
 from typing import TYPE_CHECKING, Any, Callable, Literal, Optional, Union, cast
-import filetype
 from typing_extensions import override
 
 from nonebot.adapters import Bot as BaseBot
@@ -20,6 +19,12 @@ from .models import (
     BaseTextContent,
     BASE_TEXT_TYPE,
     BaseNotice,
+    ApiResponse,
+    OpenBotInfo,
+    BotGroupsResponse,
+    GroupDetail,
+    GroupMembersResponse,
+    GroupTagListResponse,
 )
 
 from .exception import ActionFailed
@@ -39,7 +44,7 @@ if TYPE_CHECKING:
     from .adapter import Adapter
 
 
-from .tool import fetch_bytes
+from .tool import fetch_bytes, guess_file_type
 
 
 async def _check_reply(bot: "Bot", event: "Event"):
@@ -143,7 +148,7 @@ async def send(
     event: Event,
     message: Union[str, Message, MessageSegment],
     at_sender: bool = False,
-    reply_to: bool | None | str | int = False,
+    reply_to: Union[bool, None, str, int] = False,
 ) -> SendMsgResponse:  # sourcery skip: use-fstring-for-concatenation
     """默认回复消息处理函数。"""
 
@@ -163,16 +168,20 @@ async def send(
     elif isinstance(event, NoticeEvent):
         notice = cast(BaseNotice, event.event)
         receive_type = notice.chatType
-        if receive_type == "bot":
-            receive_id = event.get_user_id()
-            receive_type = "user"
+        if receive_type == "user":
+            # 私聊场景下 chatId 可能是机器人ID, 回复对象应为触发事件的用户
+            receive_id = notice.userId or notice.chatId
         else:
             receive_id = notice.chatId
     else:
         raise ValueError("Cannot guess `receive_id` and `receive_type` to reply!")
 
     full_message = Message()  # create a new message for prepending
-    at_sender = at_sender and bool(event.get_user_id())
+    try:
+        sender_id = event.get_user_id()
+    except ValueError:
+        sender_id = ""
+    at_sender = at_sender and bool(sender_id)
     if at_sender:
         if hasattr(event.event, "sender"):
             nickname = event.event.sender.senderNickname
@@ -346,7 +355,13 @@ class Bot(BaseBot):
             raise ActionFailed(
                 message=response.get("msg", "Unknown error"),
             )
-        return type_validate_python(Reply, response["data"]["list"][0])
+        messages = response["data"].get("list") or []
+        for item in messages:
+            if item.get("msgId") == message_id:
+                return type_validate_python(Reply, item)
+        if not messages:
+            raise ActionFailed(message=f"Message {message_id} not found")
+        return type_validate_python(Reply, messages[0])
 
     async def delete_msg(
         self, message_id: str, chat_id: str, chat_type: Literal["user", "group"]
@@ -377,8 +392,8 @@ class Bot(BaseBot):
         message_id: str,
         recvId: str,
         recvType: Literal["user", "group"],
-        content: BaseTextContent,
-        content_type: BASE_TEXT_TYPE,
+        content: Union[BaseTextContent, dict[str, Any]],
+        content_type: Union[BASE_TEXT_TYPE, Literal["image", "file"]],
     ):
         """
         编辑消息
@@ -559,6 +574,196 @@ class Bot(BaseBot):
         )
         return type_validate_python(BoardResponse, response)
 
+    async def get_self_info(self) -> OpenBotInfo:
+        """(官方接口) 获取当前机器人信息, 包括停用与封禁状态"""
+        response = await self.call_api("bot/info", method="GET")
+        return type_validate_python(OpenBotInfo, response)
+
+    async def get_bot_groups(self, page: int = 1, size: int = 20) -> BotGroupsResponse:
+        """
+        (官方接口) 分页获取机器人所在群列表
+
+        :param page: 页码, 1-1000000
+        :param size: 每页条数, 1-100
+        """
+        response = await self.call_api(
+            "bot/groups", method="GET", params={"page": page, "size": size}
+        )
+        return type_validate_python(BotGroupsResponse, response)
+
+    async def get_group_detail(self, group_id: str) -> GroupDetail:
+        """
+        (官方接口) 获取群信息, 包括封禁状态和机器人在群内的管理权限
+
+        与 `get_group_info` 不同, 该接口要求机器人在群内
+        """
+        response = await self.call_api(
+            "group/info", method="GET", params={"groupId": group_id}
+        )
+        return type_validate_python(GroupDetail, response)
+
+    async def get_group_members(
+        self, group_id: str, page: int = 1, size: int = 20
+    ) -> GroupMembersResponse:
+        """
+        (官方接口) 分页获取群成员列表
+
+        需要群主或管理员开启 “允许获取群成员列表” 权限
+        """
+        response = await self.call_api(
+            "group/members",
+            method="GET",
+            params={"groupId": group_id, "page": page, "size": size},
+        )
+        return type_validate_python(GroupMembersResponse, response)
+
+    async def batch_send_msg(
+        self,
+        receive_type: Literal["group", "user"],
+        receive_ids: list[str],
+        content: dict[str, Any],
+        content_type: str,
+    ) -> ApiResponse:
+        """
+        批量发送消息
+
+        :param receive_type: 接收对象类型 user/group
+        :param receive_ids: 接收对象ID列表
+        :param content: 消息内容, 可由 `Message.serialize()` 生成
+        :param content_type: 消息类型 text/image/file/markdown/html
+        """
+        response = await self.call_api(
+            "bot/batch_send",
+            method="POST",
+            json={
+                "recvIds": receive_ids,
+                "recvType": receive_type,
+                "contentType": content_type,
+                "content": content,
+            },
+        )
+        return type_validate_python(ApiResponse, response)
+
+    async def gag_member(self, group_id: str, user_id: str, duration: int) -> ApiResponse:
+        """
+        群内禁言/解除禁言, 需要 `允许禁言用户` 权限
+
+        :param duration: 禁言时长(秒), 0 解除禁言, -1 永久禁言;
+            官方可选值 600/3600/21600/43200
+        """
+        response = await self.call_api(
+            "group/gag-member",
+            method="POST",
+            json={"userId": user_id, "groupId": group_id, "gag": duration},
+        )
+        return type_validate_python(ApiResponse, response)
+
+    async def remove_group_member(self, group_id: str, user_id: str) -> ApiResponse:
+        """移除群成员, 需要 `允许移除群成员` 权限"""
+        response = await self.call_api(
+            "group/remove-member",
+            method="POST",
+            json={"userId": user_id, "groupId": group_id},
+        )
+        return type_validate_python(ApiResponse, response)
+
+    async def set_group_msg_type_limit(
+        self, group_id: str, types: Union[str, list[str], None] = None
+    ) -> ApiResponse:
+        """
+        控制群内允许发送的消息类型, 需要 `允许修改群信息` 权限
+
+        :param types: 允许的类型, 如 ["text", "image"] 或 "text,image";
+            为空表示不限制。可选: text/image/markdown/file/post/expression/html/video/audio/liveAudio
+        """
+        if isinstance(types, list):
+            types = ",".join(types)
+        response = await self.call_api(
+            "group/msg-type-limit",
+            method="POST",
+            json={"groupId": group_id, "type": types or ""},
+        )
+        return type_validate_python(ApiResponse, response)
+
+    async def get_group_tags(self, group_id: str) -> GroupTagListResponse:
+        """获取群标签列表"""
+        response = await self.call_api(
+            "group/tag/list", method="POST", json={"groupId": group_id}
+        )
+        return type_validate_python(GroupTagListResponse, response)
+
+    async def create_group_tag(
+        self,
+        group_id: str,
+        tag: str,
+        color: Optional[str] = None,
+        desc: Optional[str] = None,
+        sort: Optional[int] = None,
+    ) -> ApiResponse:
+        """
+        创建群标签
+
+        :param tag: 标签名称, 最长9个字符
+        :param color: 标签颜色, 格式 #RRGGBB
+        """
+        body: dict[str, Any] = {"groupId": group_id, "tag": tag}
+        body.update(
+            {k: v for k, v in {"color": color, "desc": desc, "sort": sort}.items() if v is not None}
+        )
+        response = await self.call_api("group/tag/create", method="POST", json=body)
+        return type_validate_python(ApiResponse, response)
+
+    async def edit_group_tag(
+        self,
+        group_id: str,
+        tag: str,
+        new_tag: Optional[str] = None,
+        color: Optional[str] = None,
+        desc: Optional[str] = None,
+        sort: Optional[int] = None,
+    ) -> ApiResponse:
+        """修改群标签"""
+        body: dict[str, Any] = {"groupId": group_id, "tag": tag}
+        body.update(
+            {
+                k: v
+                for k, v in {
+                    "newTag": new_tag,
+                    "color": color,
+                    "desc": desc,
+                    "sort": sort,
+                }.items()
+                if v is not None
+            }
+        )
+        response = await self.call_api("group/tag/edit", method="POST", json=body)
+        return type_validate_python(ApiResponse, response)
+
+    async def delete_group_tag(self, group_id: str, tag: str) -> ApiResponse:
+        """删除群标签"""
+        response = await self.call_api(
+            "group/tag/delete", method="POST", json={"groupId": group_id, "tag": tag}
+        )
+        return type_validate_python(ApiResponse, response)
+
+    async def add_user_tag(self, group_id: str, user_id: str, tag: str) -> ApiResponse:
+        """给群成员添加标签"""
+        response = await self.call_api(
+            "group/tag/user-relate",
+            method="POST",
+            json={"groupId": group_id, "userId": user_id, "tag": tag},
+        )
+        return type_validate_python(ApiResponse, response)
+
+    async def remove_user_tag(self, group_id: str, user_id: str, tag: str) -> ApiResponse:
+        """移除群成员的标签"""
+        response = await self.call_api(
+            "group/tag/user-relate-cancel",
+            method="POST",
+            json={"groupId": group_id, "userId": user_id, "tag": tag},
+        )
+        return type_validate_python(ApiResponse, response)
+
     async def send_msg(
         self,
         receive_type: Literal["group", "user"],
@@ -620,7 +825,7 @@ class Bot(BaseBot):
         if isinstance(src, Path):
             src = src.read_bytes()
 
-        extension = filetype.guess_extension(src) or "dat"
+        extension = guess_file_type(src)[0] or "dat"
 
         files = [("file", (f"file.{extension}", src))]
 
@@ -650,7 +855,7 @@ class Bot(BaseBot):
         if isinstance(src, Path):
             src = src.read_bytes()
 
-        extension = filetype.guess_extension(src) or "mp4"
+        extension = guess_file_type(src, "video/")[0] or "mp4"
 
         videos = [("video", (f"video.{extension}", src))]
 
@@ -677,9 +882,9 @@ class Bot(BaseBot):
         if isinstance(src, Path):
             src = src.read_bytes()
 
-        mime = filetype.guess_mime(src)
+        extension, mime = guess_file_type(src, "image/")
 
-        validMime = [
+        validMime = {
             "image/jpeg",
             "image/png",
             "image/gif",
@@ -688,15 +893,10 @@ class Bot(BaseBot):
             "image/tiff",
             "image/svg+xml",
             "image/x-icon",
-            "image/jpg",
-        ]
+        }
 
-        if mime not in validMime:
+        if not extension or mime not in validMime:
             raise ValueError(f"Invalid image type: {mime}")
-
-        extension = mime.split("/")[1]
-        if extension == "jpeg":
-            extension = "jpg"
 
         images = [("image", (f"image.{extension}", src))]
 

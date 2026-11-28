@@ -1,4 +1,8 @@
 import re
+from typing import Optional
+
+import puremagic
+
 from nonebot.drivers import HTTPClientMixin, Request, Response
 from nonebot.adapters import Adapter
 
@@ -125,6 +129,80 @@ _EMOJI_KEYS = sorted(YUNHU_EMOJI_MAP.keys(), key=len, reverse=True)
 _EMOJI_PATTERN = re.compile("|".join(re.escape(k) for k in _EMOJI_KEYS))
 
 
+_PREFERRED_EXT: dict[str, str] = {
+    "image/jpeg": "jpg",
+    "image/tiff": "tiff",
+    "image/svg+xml": "svg",
+    "application/zip": "zip",
+    "audio/mpeg": "mp3",
+    "video/mp4": "mp4",
+    "video/quicktime": "mov",
+}
+"""MIME -> 规范扩展名(puremagic 对同一 MIME 可能返回 .jfif/.jpe 等别名)"""
+
+_MIME_ALIASES: dict[str, str] = {
+    "image/jpg": "image/jpeg",
+    "image/pjpeg": "image/jpeg",
+    "image/x-ms-bmp": "image/bmp",
+    "image/x-bmp": "image/bmp",
+    "image/vnd.microsoft.icon": "image/x-icon",
+    "image/ico": "image/x-icon",
+}
+"""MIME 别名归一化"""
+
+_GENERIC_MIMES = {"application/zip"}
+"""多个候选置信度相同时优先选择的通用容器类型(如 PK 头无法区分 zip/docx/apk)"""
+
+
+def _looks_like_svg(data: bytes) -> bool:
+    head = data[:1024].lstrip().lower()
+    return head.startswith(b"<svg") or (
+        head.startswith(b"<?xml") and b"<svg" in data[:4096].lower()
+    )
+
+
+def guess_file_type(
+    data: bytes, mime_prefix: str = ""
+) -> tuple[Optional[str], Optional[str]]:
+    """
+    使用 puremagic 根据文件头猜测文件类型
+
+    :param data: 文件内容
+    :param mime_prefix: 仅考虑指定前缀的 MIME, 如 ``"image/"``
+    :return: (不带点的扩展名, MIME), 无法识别时为 (None, None)
+    """
+    if not data:
+        return None, None
+    try:
+        matches = puremagic.magic_string(data)
+    except (puremagic.PureError, ValueError):
+        matches = []
+
+    candidates = [
+        m
+        for m in matches
+        if m.extension
+        and (not mime_prefix or _MIME_ALIASES.get(m.mime_type, m.mime_type).startswith(mime_prefix))
+    ]
+    # 有 MIME 的候选更可靠(无 MIME 的多为冷门格式, 容易误判)
+    candidates = [m for m in candidates if m.mime_type] or candidates
+
+    if not candidates:
+        if mime_prefix in ("", "image/") and _looks_like_svg(data):
+            return "svg", "image/svg+xml"
+        return None, None
+
+    best = max(m.confidence for m in candidates)
+    top = [m for m in candidates if m.confidence == best]
+    if len({m.mime_type for m in top}) > 1:
+        top = [m for m in top if m.mime_type in _GENERIC_MIMES] or top
+
+    mime = _MIME_ALIASES.get(top[0].mime_type, top[0].mime_type) or None
+    if mime and mime in _PREFERRED_EXT:
+        return _PREFERRED_EXT[mime], mime
+    return top[0].extension.lstrip(".").lower(), mime
+
+
 async def fetch_bytes(adapter: Adapter, url: str) -> bytes:
     """下载url资源，返回bytes"""
     
@@ -143,4 +221,4 @@ async def fetch_bytes(adapter: Adapter, url: str) -> bytes:
     raise ValueError("Response content is not bytes")
 
 
-__all__ = ["_EMOJI_KEYS", "_EMOJI_PATTERN", "fetch_bytes"]
+__all__ = ["_EMOJI_KEYS", "_EMOJI_PATTERN", "fetch_bytes", "guess_file_type"]

@@ -1,5 +1,7 @@
 from enum import IntEnum
-from typing import Literal, NotRequired, Optional, TypedDict, Union, Any
+import json
+from typing import Literal, Optional, Union, Any
+from typing_extensions import NotRequired, TypedDict
 from pydantic import BaseModel, Field
 from nonebot.compat import (
     model_validator,
@@ -241,6 +243,30 @@ Content = Union[
 ]
 
 
+KNOWN_CONTENT_TYPES = {"text", "html", "image", "markdown", "file", "video", "form", "audio", "post"}
+"""适配器可解析的消息类型"""
+
+
+def _normalize_content(values: dict[str, Any]) -> dict[str, Any]:
+    """统一 content 的 contentType, 并为未支持的消息类型提供文本兜底"""
+    content = values.get("content")
+    if not isinstance(content, dict) or not content:
+        return values
+    ct = content.get("contentType") or values.get("contentType")
+    if ct == "expression":
+        ct = "image"
+    if ct and ct not in KNOWN_CONTENT_TYPES:
+        values["rawContent"] = content
+        values["contentType"] = "text"
+        text = content.get("text") or f"[{ct}]"
+        values["content"] = {"contentType": "text", "text": text}
+        return values
+    if ct:
+        values["content"] = {**content, "contentType": ct}
+        values["contentType"] = ct
+    return values
+
+
 class EventMessage(BaseModel):
     msgId: str
     """消息ID,全局唯一"""
@@ -270,30 +296,14 @@ class EventMessage(BaseModel):
     commandName: Optional[str] = None
     """指令名称, 可用来区分用户发送的指令"""
 
+    rawContent: Optional[dict[str, Any]] = None
+    """未支持的消息类型的原始内容"""
+
     @model_validator(mode="before")
+    @classmethod
     def _fill_content_type(cls, values: dict[str, Any]) -> dict[str, Any]:
-        """
-        在解析前确保 content 内包含 contentType（discriminator 需要）。
-        优先使用外层 contentType；若不存在则根据 content 字段特征启发式推断。
-        """
-        content = values.get("content")
-        if not content:
-            return values  # 如果已经有内层 contentType，保证外层一致或回填外层
-        if "contentType" in content:
-            values.setdefault("contentType", content["contentType"])
-            return values
-
-        # 如果有外层 contentType，则填充到 content 中
-        if ct := values.get("contentType"):
-            if ct == "expression":
-                content = {"contentType": "image", **content}
-                values["content"] = content
-                values["contentType"] = "image"
-            else:
-                content = {"contentType": ct, **content}
-                values["content"] = content
-
-        return values
+        """确保 content 内包含 contentType（discriminator 需要）"""
+        return _normalize_content(dict(values))
 
 
 class MessageEventDetail(BaseModel):
@@ -305,7 +315,7 @@ class MessageEventDetail(BaseModel):
 class Reply(BaseModel):
     msgId: str
     """消息ID"""
-    parentId: str
+    parentId: str = ""
     """引用消息时的父消息ID"""
     senderId: str
     """发送者ID"""
@@ -324,28 +334,19 @@ class Reply(BaseModel):
     sendTime: int
     """消息发送时间，毫秒13位时间戳"""
 
+    rawContent: Optional[dict[str, Any]] = None
+    """未支持的消息类型的原始内容"""
+
     @model_validator(mode="before")
+    @classmethod
     def _fill_content_type(cls, values: dict[str, Any]) -> dict[str, Any]:
-        """
-        在解析前确保 content 内包含 contentType（discriminator 需要）。
-        优先使用外层 contentType；若不存在则根据 content 字段特征启发式推断。
-        """
-        content = values.get("content")
-        if not content:
+        """确保 content 内包含 contentType（discriminator 需要）"""
+        values = dict(values)
+        if not values.get("content"):
             values["content"] = {"contentType": "text", "text": "空消息"}
-            values.setdefault("contentType", "text")
+            values["contentType"] = "text"
             return values
-        # 如果已经有内层 contentType，保证外层一致或回填外层
-        if "contentType" in content:
-            values.setdefault("contentType", content["contentType"])
-            return values
-
-        # 如果有外层 contentType，则填充到 content 中
-        if ct := values.get("contentType"):
-            content = {"contentType": ct, **content}
-            values["content"] = content
-
-        return values
+        return _normalize_content(values)
 
 
 class BaseNotice(BaseModel):
@@ -356,8 +357,8 @@ class BaseNotice(BaseModel):
     chatId: str = Field(alias="recvId")
     """触发事件的对象ID(群环境为群号，单聊环境为机器人ID或用户ID,建议使用 `userId` 来获取用户id)"""
     chatType: Literal["group", "user"] = Field(alias="recvType")
-    """触发事件对象类型"""
-    userId: str
+    """触发事件对象类型(单聊统一为 `user`)"""
+    userId: str = ""
     """触发事件用户ID"""
 
     if PYDANTIC_V2:
@@ -370,8 +371,8 @@ class BaseNotice(BaseModel):
     @field_validator("chatType", mode="before")
     @classmethod
     def validate_chat_type(cls, value: str) -> str:
-        """验证并转换chatType字段"""
-        if value == "bot":
+        """验证并转换chatType字段(私聊场景的 bot / private 统一转为 user)"""
+        if value in {"bot", "private"}:
             value = "user"
         return value
 
@@ -422,6 +423,74 @@ class ButtonReportNoticeDetail(BaseNotice):
     """被触发按钮的消息ID"""
     value: str
     """被点击的按钮的value值"""
+
+
+class ShortcutMenuNoticeDetail(BaseNotice):
+    """快捷菜单事件"""
+
+    botId: str
+    """机器人ID"""
+    menuId: str
+    """菜单ID"""
+    menuType: int
+    """菜单类型"""
+    menuAction: int
+    """菜单动作类型"""
+    senderType: str = "user"
+    """发送者类型"""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _fill_fields(cls, values: dict[str, Any]) -> dict[str, Any]:
+        values = dict(values)
+        values.setdefault("time", values.get("sendTime", 0))
+        values.setdefault("userId", values.get("senderId", ""))
+        return values
+
+
+class BotSettingNoticeDetail(BaseNotice):
+    """机器人设置事件(群内机器人设置被修改)"""
+
+    groupId: str
+    """群ID"""
+    groupName: str = ""
+    """群名称"""
+    avatarUrl: str = ""
+    """群头像URL"""
+    settingJson: str = ""
+    """机器人设置的JSON字符串"""
+
+    @property
+    def settings(self) -> dict[str, Any]:
+        """解析后的机器人设置"""
+        try:
+            data = json.loads(self.settingJson or "{}")
+        except ValueError:
+            return {}
+        return data if isinstance(data, dict) else {}
+
+
+class A2UIButtonReportNoticeDetail(BaseNotice):
+    """A2UI 表单/按钮事件"""
+
+    msgId: str
+    """消息ID"""
+    actionName: str = ""
+    """操作名称"""
+    sourceComponentId: str = ""
+    """来源组件ID"""
+    formContext: dict[str, Any] = Field(default_factory=dict)
+    """表单上下文数据"""
+    interactionJson: str = ""
+    """交互数据的JSON字符串"""
+
+    @property
+    def interaction(self) -> Any:
+        """解析后的交互数据"""
+        try:
+            return json.loads(self.interactionJson or "null")
+        except ValueError:
+            return None
 
 
 class TipNoticeDetail(BaseNotice):

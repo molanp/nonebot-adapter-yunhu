@@ -16,7 +16,10 @@ from .models import (
     GroupNoticeDetail,
     BotNoticeDetail,
     ButtonReportNoticeDetail,
-    TipNoticeDetail
+    TipNoticeDetail,
+    ShortcutMenuNoticeDetail,
+    BotSettingNoticeDetail,
+    A2UIButtonReportNoticeDetail,
 )
 
 
@@ -194,11 +197,19 @@ class NoticeEvent(Event):
 
     @override
     def get_user_id(self) -> str:
-        return getattr(self.event, "userId", "")
+        user_id = getattr(self.event, "userId", "")
+        if not user_id:
+            raise ValueError("Event has no user_id!")
+        return user_id
 
     @override
     def get_session_id(self) -> str:
-        raise ValueError("Event has no session_id!")
+        chat_type = getattr(self.event, "chatType", "")
+        chat_id = getattr(self.event, "chatId", "")
+        user_id = getattr(self.event, "userId", "")
+        if chat_type == "user" or not chat_id:
+            return f"user_{user_id}"
+        return f"{chat_type}_{chat_id}_{user_id}"
 
 
 class GroupJoinNoticeEvent(NoticeEvent):
@@ -233,3 +244,32 @@ class TipNoticeEvent(NoticeEvent):
 class ButtonReportNoticeEvent(NoticeEvent):
     __event__ = "button.report.inline"
     event: ButtonReportNoticeDetail
+
+
+class ShortcutMenuNoticeEvent(NoticeEvent):
+    """快捷菜单事件"""
+
+    __event__ = "bot.shortcut.menu"
+    event: ShortcutMenuNoticeDetail
+
+
+class BotSettingNoticeEvent(NoticeEvent):
+    """机器人设置事件"""
+
+    __event__ = "bot.setting"
+    event: BotSettingNoticeDetail
+
+    @override
+    def get_user_id(self) -> str:
+        raise ValueError("Event has no user_id!")
+
+    @override
+    def get_session_id(self) -> str:
+        return f"group_{self.event.chatId}"
+
+
+class A2UIButtonReportNoticeEvent(NoticeEvent):
+    """A2UI 表单/按钮事件"""
+
+    __event__ = "a2ui.button.report"
+    event: A2UIButtonReportNoticeDetail

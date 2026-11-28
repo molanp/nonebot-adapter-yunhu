@@ -1,5 +1,5 @@
-from typing import Literal, Optional
-from pydantic import BaseModel
+from typing import Any, Generic, List, Literal, Optional, TypeVar
+from pydantic import BaseModel, Field
 
 
 class MsgInfo(BaseModel):
@@ -232,3 +232,174 @@ class BoardResponse(BaseModel):
     """响应数据内容"""
     msg: str
     """响应消息描述"""
+
+
+T = TypeVar("T")
+
+
+class ApiResponse(BaseModel):
+    """官方开放接口通用响应"""
+
+    code: int
+    """状态码， 1 表示成功"""
+    msg: str = ""
+    """返回信息"""
+    data: Any = None
+    """返回数据"""
+
+
+class OpenBotInfoData(BaseModel):
+    """(官方接口) 当前 token 对应的机器人信息"""
+
+    botId: str
+    """机器人 ID"""
+    nickname: str = ""
+    """机器人名称"""
+    avatarUrl: str = ""
+    """头像 URL"""
+    introduction: str = ""
+    """简介"""
+    isStop: int = 0
+    """停用状态：0 正常，1 停用"""
+    isBanned: bool = False
+    """当前是否处于封禁状态"""
+    banEndTime: int = 0
+    """封禁结束的 Unix 秒时间戳；永久封禁为 0"""
+    banReason: str = ""
+    """当前封禁原因"""
+
+
+class OpenBotInfo(BaseModel):
+    """(官方接口) 获取机器人信息响应"""
+
+    code: int
+    msg: str = ""
+    data: Optional[OpenBotInfoData] = None
+
+
+class BotGroup(BaseModel):
+    """机器人所在群"""
+
+    groupId: str
+    """群 ID"""
+    name: str = ""
+    """群名称"""
+    avatarUrl: str = ""
+    """群头像 URL"""
+
+
+class PageData(BaseModel, Generic[T]):
+    """分页数据"""
+
+    list: List[T] = Field(default_factory=lambda: [])
+    """数据列表"""
+    total: int = 0
+    """总数"""
+    page: int = 1
+    """当前页码"""
+    size: int = 20
+    """每页条数"""
+
+
+class BotGroupsResponse(BaseModel):
+    """获取机器人所在群列表响应"""
+
+    code: int
+    msg: str = ""
+    data: Optional[PageData[BotGroup]] = None
+
+
+class GroupPermissions(BaseModel):
+    """机器人在群内的管理权限，0 未授权，1 已授权"""
+
+    allowEditGroupInfo: int = 0
+    """是否允许修改群信息"""
+    allowGagMember: int = 0
+    """是否允许禁言成员"""
+    allowRemoveMember: int = 0
+    """是否允许移除成员"""
+    allowGroupTagManage: int = 0
+    """是否允许管理群标签"""
+    allowGetGroupMembers: int = 0
+    """是否允许获取群成员列表"""
+
+
+class GroupDetailData(BaseModel):
+    """(官方接口) 群信息"""
+
+    groupId: str
+    """群 ID"""
+    name: str = ""
+    """群名称"""
+    avatarUrl: str = ""
+    """群头像 URL"""
+    introduction: str = ""
+    """群简介"""
+    headcount: int = 0
+    """群人数"""
+    msgTypeLimit: str = ""
+    """逗号分隔的消息类型数字 ID；空字符串表示无限制"""
+    isBanned: bool = False
+    """当前是否处于封禁状态"""
+    banEndTime: int = 0
+    """封禁结束的 Unix 秒时间戳；永久封禁为 0"""
+    banReason: str = ""
+    """当前封禁原因"""
+    permissions: GroupPermissions = Field(default_factory=GroupPermissions)
+    """当前机器人在该群的管理权限"""
+
+
+class GroupDetail(BaseModel):
+    """(官方接口) 获取群信息响应"""
+
+    code: int
+    msg: str = ""
+    data: Optional[GroupDetailData] = None
+
+
+class GroupMember(BaseModel):
+    """群成员"""
+
+    userId: str
+    """用户 ID"""
+    nickname: str = ""
+    """账号昵称"""
+    groupNickname: str = ""
+    """群昵称，未设置时为空字符串"""
+    avatarUrl: str = ""
+    """头像 URL"""
+    userLevel: str = "member"
+    """群成员角色：owner 群主、admin 管理员、member 普通成员"""
+
+
+class GroupMembersResponse(BaseModel):
+    """获取群成员列表响应"""
+
+    code: int
+    msg: str = ""
+    data: Optional[PageData[GroupMember]] = None
+
+
+class GroupTag(BaseModel):
+    """群标签"""
+
+    tag: str
+    """标签名称"""
+    desc: str = ""
+    """标签描述"""
+    color: str = ""
+    """标签颜色"""
+    sort: int = 0
+    """排序值"""
+
+
+class GroupTagListData(BaseModel):
+    list: List[GroupTag] = Field(default_factory=lambda: [])
+
+
+class GroupTagListResponse(BaseModel):
+    """获取群标签列表响应"""
+
+    code: int
+    msg: str = ""
+    data: Optional[GroupTagListData] = None
